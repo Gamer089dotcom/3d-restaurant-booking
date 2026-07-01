@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Restaurant Reservation</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+        }
+        /* Welcome Overlay */
+        #welcome-screen {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(20, 20, 20, 0.9);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            z-index: 10;
+            transition: opacity 0.8s ease;
+        }
+        #welcome-screen button {
+            padding: 12px 30px;
+            font-size: 18px;
+            cursor: pointer;
+            background-color: #d97706;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            margin-top: 20px;
+        }
+        /* Ordering UI Panel */
+        #order-panel {
+            position: absolute;
+            top: 20px; right: 20px;
+            width: 300px;
+            background: rgba(255, 255, 255, 0.95);
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+            display: none;
+            z-index: 5;
+        }
+        #order-panel h3 { margin-top: 0; color: #333; }
+        #order-panel input, #order-panel select, #order-panel button {
+            width: 100%;
+            padding: 8px;
+            margin: 8px 0;
+            box-sizing: border-box;
+        }
+        #order-panel button {
+            background-color: #059669;
+            color: white;
+            border: none;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        #summary {
+            position: absolute;
+            bottom: 20px; left: 20px;
+            background: rgba(0,0,0,0.7);
+            color: white;
+            padding: 15px;
+            border-radius: 5px;
+            font-family: monospace;
+            z-index: 5;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="welcome-screen">
+        <h1>Welcome to Rajdeep Resto Bar</h1>
+        <p>Experience immersive 3D table booking</p>
+        <button onclick="enterWebsite()">Enter Restaurant</button>
+    </div>
+
+    <div id="order-panel">
+        <h3 id="seat-title">Configure Seat</h3>
+        <label for="guest-name">Guest Name:</label>
+        <input type="text" id="guest-name" placeholder="e.g. Ram">
+        
+        <label for="food-item">Select Food/Drink:</label>
+        <select id="food-item">
+            <option value="Mango Drink">Mango Drink (₹60)</option>
+            <option value="Ice Cream">Ice Cream (₹120)</option>
+            <option value="Paneer Tikka Salad">Paneer Tikka Salad (₹210)</option>
+            <option value="Chicken Mayo Sandwich">Chicken Mayo Sandwich (₹160)</option>
+        </select>
+        
+        <button onclick="saveSeatConfiguration()">Confirm & Place Order</button>
+    </div>
+
+    <div id="summary"><strong>Current Reservations:</strong><br><span id="summary-content">No seats reserved yet.</span></div>
+    
+    <div id="canvas-container"></div>
+
+    <script>
+        let scene, camera, renderer;
+        let raycaster, mouse;
+        let tableGroup;
+        let chairs = [];
+        let selectedChairMesh = null;
+        
+        // State tracking data object
+        let reservationState = {};
+
+        function init3D() {
+            const container = document.getElementById('canvas-container');
+            
+            // 1. Create Scene & Camera
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xf3f4f6);
+            
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            // Position camera high up for an isometric bird's-eye view
+            camera.position.set(0, 8, 8);
+            camera.lookAt(0, 0, 0);
+
+            // 2. Setup Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            container.appendChild(renderer.domElement);
+
+            // 3. Lighting
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(5, 10, 7);
+            dirLight.castShadow = true;
+            scene.add(dirLight);
+
+            // 4. Build Environment (Floor)
+            const floorGeo = new THREE.PlaneGeometry(20, 20);
+            const floorMat = new THREE.MeshStandardMaterial({ color: 0xd1d5db });
+            const floor = new THREE.Mesh(floorGeo, floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            floor.receiveShadow = true;
+            scene.add(floor);
+
+            // 5. Create the Interactive Dining Group
+            tableGroup = new THREE.Group();
+
+            // The Main Table
+            const tableGeo = new THREE.BoxGeometry(3, 0.1, 2);
+            const tableMat = new THREE.MeshStandardMaterial({ color: 0x8b5cf6 }); // Purple tone table
+            const table = new THREE.Mesh(tableGeo, tableMat);
+            table.position.y = 1.2;
+            table.castShadow = true;
+            tableGroup.add(table);
+
+            const legGeo = new THREE.CylinderGeometry(0.1, 0.1, 1.2);
+            const legMat = new THREE.MeshStandardMaterial({ color: 0x4b5563 });
+            
+            let legPositions = [[1.3, 0.9], [-1.3, 0.9], [1.3, -0.9], [-1.3, -0.9]];
+            legPositions.forEach(pos => {
+                let leg = new THREE.Mesh(legGeo, legMat);
+                leg.position.set(pos[0], 0.6, pos[1]);
+                leg.castShadow = true;
+                tableGroup.add(leg);
+            });
+
+            // Add 4 Interactive Chairs
+            createChair("Seat_1 (Left Front)", -1, 0.8, tableGroup);
+            createChair("Seat_2 (Right Front)", 1, 0.8, tableGroup);
+            createChair("Seat_3 (Left Back)", -1, -0.8, tableGroup);
+            createChair("Seat_4 (Right Back)", 1, -0.8, tableGroup);
+
+            scene.add(tableGroup);
+
+            // 6. Raycasting Setup (Click detection handler)
+            raycaster = new THREE.Raycaster();
+            mouse = new THREE.Vector2();
+
+            window.addEventListener('click', onCanvasClick, false);
+            window.addEventListener('resize', onWindowResize, false);
+
+            animate();
+        }
+
+        function createChair(id, x, z, group) {
+            const chairGroup = new THREE.Group();
+            chairGroup.name = id;
+
+            // Seat cushion mesh (this is what the user clicks)
+            const seatGeo = new THREE.BoxGeometry(0.6, 0.1, 0.6);
+            const seatMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b }); // Initial gold color
+            const seatMesh = new THREE.Mesh(seatGeo, seatMat);
+            seatMesh.position.y = 0.7;
+            seatMesh.castShadow = true;
+            seatMesh.userData = { chairId: id, isChair: true }; 
+            chairGroup.add(seatMesh);
+
+            // Simple chair backrest
+            const backGeo = new THREE.BoxGeometry(0.6, 0.6, 0.1);
+            const backMesh = new THREE.Mesh(backGeo, seatMat);
+            backMesh.position.set(0, 1.0, z > 0 ? 0.25 : -0.25);
+            chairGroup.add(backMesh);
+
+            chairGroup.position.set(x, 0, z);
+            group.add(chairGroup);
+            
+            // Keep track of chair target references
+            chairs.push(seatMesh);
+        }
+
+        function enterWebsite() {
+            document.getElementById('welcome-screen').style.opacity = 0;
+            setTimeout(() => {
+                document.getElementById('welcome-screen').style.display = 'none';
+                init3D();
+            }, 800);
+        }
+
+        function onCanvasClick(event) {
+            // Normalize mouse vector points
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(chairs);
+
+            if (intersects.length > 0) {
+                const clickedChair = intersects[0].object;
+                selectedChairMesh = clickedChair;
+                
+                // Open UI form overlay panel
+                const id = clickedChair.userData.chairId;
+                document.getElementById('seat-title').innerText = `Configuring: ${id}`;
+                document.getElementById('order-panel').style.display = 'block';
+                
+                // Pre-fill fields if updates are made to an existing order
+                if (reservationState[id]) {
+                    document.getElementById('guest-name').value = reservationState[id].name;
+                    document.getElementById('food-item').value = reservationState[id].food;
+                } else {
+                    document.getElementById('guest-name').value = '';
+                }
+            } else {
+                // Clicked outside a seat, close UI control menu
+                if(event.target.tagName === "CANVAS") {
+                    document.getElementById('order-panel').style.display = 'none';
+                }
+            }
+        }
+
+        function saveSeatConfiguration() {
+            if (!selectedChairMesh) return;
+
+            const id = selectedChairMesh.userData.chairId;
+            const name = document.getElementById('guest-name').value.trim();
+            const food = document.getElementById('food-item').value;
+
+            if (!name) {
+                alert("Please type a Guest Name to assign the chair!");
+                return;
+            }
+
+            // Save values locally
+            reservationState[id] = { name: name, food: food };
+
+            // Turn chair Visual Green to flag as Taken!
+            selectedChairMesh.material.color.setHex(0x10b981); 
+
+            // Add a little visual marker inside the 3D scene (representing food served)
+            if(!selectedChairMesh.parent.getObjectByName("foodPlate")) {
+                const plateGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.04, 16);
+                const plateMat = new THREE.MeshStandardMaterial({color: 0xffffff});
+                const plate = new THREE.Mesh(plateGeo, plateMat);
+                // Place plate directly on the shared table top surface
+                plate.name = "foodPlate";
+                plate.position.set(0, 0.55, selectedChairMesh.parent.position.z > 0 ? -0.4 : 0.4);
+                selectedChairMesh.parent.add(plate);
+            }
+
+            updateSummaryDisplay();
+            document.getElementById('order-panel').style.display = 'none';
+        }
+
+        function updateSummaryDisplay() {
+            const container = document.getElementById('summary-content');
+            container.innerHTML = "";
+            
+            for (let key in reservationState) {
+                container.innerHTML += `• <strong>${reservationState[key].name}</strong> seated at ${key} has ordered <em>${reservationState[key].food}</em><br/>`;
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            // Slow overall environment rotation for cinematic showcase effect
+            if(tableGroup) {
+                tableGroup.rotation.y += 0.002;
+            }
+            
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+    </script>
+</body>
+</html>
